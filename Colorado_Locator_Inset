@@ -1,0 +1,67 @@
+
+// =============================================
+// COLORADO LOCATOR INSET
+// =============================================
+
+var aoi = ee.Geometry.Rectangle([
+  -104.82, 38.98, -104.57, 39.14
+]);
+
+// State boundary
+var colorado = ee.FeatureCollection(
+  'TIGER/2018/States'
+).filter(ee.Filter.eq('NAME', 'Colorado'));
+
+// Colorado counties
+var counties = ee.FeatureCollection(
+  'TIGER/2018/Counties'
+).filter(ee.Filter.eq('STATEFP', '08'));
+
+// El Paso County
+var elPaso = counties.filter(
+  ee.Filter.eq('NAME', 'El Paso')
+);
+
+Map.setOptions('ROADMAP');
+Map.centerObject(colorado, 7);
+
+// Colorado boundary
+Map.addLayer(colorado.style({
+  color: '19494C',
+  fillColor: 'EAE5DA',
+  width: 2
+}), {}, 'Colorado');
+
+// County boundaries
+Map.addLayer(counties.style({
+  color: 'AAAAAA',
+  fillColor: '00000000',
+  width: 1
+}), {}, 'County Boundaries');
+
+// Highlight El Paso County
+Map.addLayer(elPaso.style({
+  color: '19494C',
+  fillColor: '19494C',
+  width: 1
+}), {}, 'El Paso County');
+
+// Mark study area location
+var location = ee.FeatureCollection([
+  ee.Feature(aoi.centroid(1))
+]);
+
+Map.addLayer(location.style({
+  color: 'B41212',
+  pointSize: 7,
+  pointShape: 'circle'
+}), {}, 'Black Forest Study Area');
+
+Map.setOptions('Clean', {
+  'Clean': [
+    {
+      featureType: 'all',
+      stylers: [{visibility: 'off'}]
+    }
+  ]
+});
