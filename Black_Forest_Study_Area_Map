@@ -1,0 +1,110 @@
+
+// =============================================
+// TERRAVISTA ENVIRONMENTAL CONSULTING
+// Black Forest Investigation Report
+// Figure 1: Study Area Locator Map
+// =============================================
+
+// 1. STUDY AREA
+// Verify these coordinates match your analysis AOI.
+
+var aoi = ee.Geometry.Rectangle([
+  -104.82, 38.98, -104.57, 39.14
+]);
+
+// Surrounding geographic context
+var context = aoi.buffer(5000).bounds();
+
+Map.centerObject(aoi, 12);
+Map.setOptions('HYBRID');
+
+// 2. CLOUD MASK
+
+function maskClouds(image) {
+  var scl = image.select('SCL');
+
+  var mask = scl.eq(4)
+    .or(scl.eq(5))
+    .or(scl.eq(6));
+
+  return image.updateMask(mask);
+}
+
+// 3. SENTINEL-2 TRUE COLOR IMAGERY
+
+var s2 = ee.ImageCollection(
+  'COPERNICUS/S2_SR_HARMONIZED'
+)
+  .filterBounds(context)
+  .filterDate('2026-06-01', '2026-08-01')
+  .map(maskClouds)
+  .median()
+  .clip(context);
+
+var rgbVis = {
+  bands: ['B4', 'B3', 'B2'],
+  min: 0,
+  max: 3000,
+  gamma: 1.2
+};
+
+Map.addLayer(s2, rgbVis,
+  'Sentinel-2 True Color | Summer 2026',
+  false);
+
+// 4. STUDY AREA BOUNDARY
+
+var boundary = ee.FeatureCollection([
+  ee.Feature(aoi)
+]).style({
+  color: 'FFD54F',
+  fillColor: '00000000',
+  width: 3
+});
+
+Map.addLayer(boundary, {},
+  'Black Forest Study Area');
+
+// 5. MAP CONTROLS
+
+Map.setControlVisibility({
+  scaleControl: true,
+  mapTypeControl: true,
+  zoomControl: true
+});
+
+// 6. LEGEND
+
+var legend = ui.Panel({
+  style: {
+    position: 'bottom-left',
+    padding: '8px 12px',
+    backgroundColor: 'white'
+  }
+});
+
+legend.add(ui.Label({
+  value: 'Black Forest Study Area',
+  style: {
+    fontWeight: 'bold',
+    fontSize: '14px',
+    color: '19494C'
+  }
+}));
+
+var symbol = ui.Label({
+  style: {
+    backgroundColor: 'FFD54F',
+    padding: '2px 12px',
+    margin: '4px 8px 4px 0'
+  }
+});
+
+var description = ui.Label('Study area boundary');
+
+legend.add(ui.Panel({
+  widgets: [symbol, description],
+  layout: ui.Panel.Layout.Flow('horizontal')
+}));
+
+Map.add(legend);
