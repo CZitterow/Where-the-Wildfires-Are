@@ -1,0 +1,5 @@
+year,period,period_start,period_end,precip_in,normal_in,days_ge_001,days_ge_010,days_ge_050,days_ge_100,max_24hr_in,snowfall_in,snowfall_normal_in,snowfall_trace,thunderstorm_days,heavy_rain_days,rain_days,light_rain_days,mean_temp_f,normal_temp_f,rh_pct,station,days_covered,precip_departure_in,percent_normal,daily_precip_in,wet_day_pct,days_001_to_009,days_010_to_049,days_050_to_099,days_below_001,complete_year,period_label
+2021,2021,2021-01-01,2021-12-31,14.46,15.91,78,42,8,0,1.24,43.6,32.5,0,51,22,38,97,52.0,50.4,48.0,Colorado Springs CO,365,-1.45,90.8862,0.0396,21.3699,36,34,8,287,1,2021
+2022,2022,2022-01-01,2022-12-31,13.49,15.91,89,33,7,3,1.67,44.3,32.5,0,49,10,31,90,51.3,50.4,46.0,Colorado Springs CO,365,-2.42,84.7894,0.037,24.3836,56,26,4,276,1,2022
+2025,2025,2025-01-01,2025-12-31,16.28,15.91,94,44,7,2,1.1,27.5,32.5,0,80,26,46,117,51.5,50.4,52.0,Colorado Springs CO,365,0.37,102.3256,0.0446,25.7534,50,37,5,271,1,2025
+2026,2026 YTD,2026-01-01,2026-11-30,8.92,15.68,73,25,3,0,0.92,21.1,28.4,1,63,14,30,115,56.1766,52.2976,48.7246,Colorado Springs CO,334,-6.76,56.8878,0.0267,21.8563,48,22,3,261,0,2026 Jan-Nov
