@@ -1,0 +1,18 @@
+{
+  "type": "Catalog",
+  "id": "03b04614-b989-4bfc-ba0d-dfd4d00deb6b",
+  "stac_version": "1.0.0",
+  "description": "BF_Planet_Data_PLSHELPME",
+  "links": [
+    {
+      "rel": "root",
+      "href": "./catalog.json",
+      "type": "application/json"
+    },
+    {
+      "rel": "child",
+      "href": "./PSScene/PSScene_collection.json",
+      "type": "application/json"
+    }
+  ]
+}
