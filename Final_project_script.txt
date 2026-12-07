@@ -1,0 +1,1975 @@
+// 01 Regional Sentinel2
+
+// WHERE THE WILDFIRES ARE | TerraVista Environmental Consulting
+// Cristen Zitterow and Connor Miclette | GES 3060
+// Black Forest, Colorado | 2021–2026
+// Google Earth Engine JavaScript | Final presentation workflow
+// Required existing Imports: bf_veg_type, bf_fuel,
+// planet_2021, planet_2022, planet_2025, planet_2026,
+// udm_2021, udm_2022, udm_2025, udm_2026,
+// precip_years, precip_seasons, burn_probability, wui.
+// Paste numbered parts in order into ONE script; retain original Imports.
+// Screening is exploratory and requires field verification.
+// DEFINE STUDY AREA
+// ============================================================
+
+// Approximate Black Forest study area.
+// Coordinates: west, south, east, north.
+
+var aoi = ee.Geometry.Rectangle([
+  -104.82, 38.98,
+  -104.57, 39.14
+]);
+
+Map.centerObject(aoi, 11);
+Map.setOptions('SATELLITE');
+
+Map.addLayer(aoi, {color: 'yellow'},
+  'Black Forest AOI', false);
+  
+// Define the local PlanetScope study area.
+// Coordinates are in WGS 84 (longitude, latitude).
+
+var local_aoi = ee.Geometry.Polygon([
+  [
+    [-104.75765364313138, 39.078411177985025],
+    [-104.68916075372708, 39.078411177985025],
+    [-104.68916075372708, 39.12876471109003],
+    [-104.75765364313138, 39.12876471109003],
+    [-104.75765364313138, 39.078411177985025]
+  ]
+]);
+
+// Display local study area boundary.
+
+Map.addLayer(
+  local_aoi,
+  {color: 'cyan'},
+  'Local Study Area',
+  false
+);
+// ACQUIRE SENTINEL-2 IMAGERY
+// ============================================================
+
+var sentinel = ee.ImageCollection(
+  'COPERNICUS/S2_SR_HARMONIZED'
+);
+
+// June–July 2021
+
+var image1 = sentinel
+  .filterBounds(aoi)
+  .filterDate('2021-06-01', '2021-08-01')
+  .filter(ee.Filter.lt(
+    'CLOUDY_PIXEL_PERCENTAGE', 80));
+
+// June–July 2026
+
+var image2 = sentinel
+  .filterBounds(aoi)
+  .filterDate('2026-06-01', '2026-08-01')
+  .filter(ee.Filter.lt(
+    'CLOUDY_PIXEL_PERCENTAGE', 80));
+
+print('2021 Image Count', image1.size());
+print('2026 Image Count', image2.size());
+// CLOUD MASK AND CALCULATE NDVI
+// ============================================================
+
+function calculateNDVI(image) {
+
+  // Scene Classification Layer
+  var scl = image.select('SCL');
+
+  // Retain vegetation, nonvegetated land and water.
+  // Exclude clouds, shadows, snow and invalid pixels.
+
+  var cloudMask = scl.eq(4)
+    .or(scl.eq(5))
+    .or(scl.eq(6));
+
+  // Sentinel-2 spectral bands
+  var nir = image.select('B8');
+  var red = image.select('B4');
+
+  // Mask invalid reflectance values
+  var validMask = nir.gte(0)
+    .and(red.gte(0))
+    .and(nir.add(red).gt(0));
+
+  // Calculate NDVI
+  return image
+    .updateMask(cloudMask)
+    .updateMask(validMask)
+    .normalizedDifference(['B8', 'B4'])
+    .rename('NDVI')
+    .copyProperties(image, ['system:time_start']);
+}
+// CREATE SEASONAL NDVI COMPOSITES
+// ============================================================
+
+var collection2021 = image1.map(calculateNDVI);
+var collection2026 = image2.map(calculateNDVI);
+
+// Count valid observations per pixel.
+
+var count2021 = collection2021.count();
+var count2026 = collection2026.count();
+
+// Require at least 3 valid observations per year.
+
+var commonMask = count2021.gte(3)
+  .and(count2026.gte(3));
+
+// Calculate median seasonal NDVI.
+
+var ndvi_image1 = collection2021
+  .median()
+  .updateMask(commonMask)
+  .clip(aoi);
+
+var ndvi_image2 = collection2026
+  .median()
+  .updateMask(commonMask)
+  .clip(aoi);
+
+var ndviParams = {
+  min: 0,
+  max: 0.8,
+  palette: ['brown', 'yellow', 'green']
+};
+
+Map.addLayer(
+  ndvi_image1,
+  ndviParams,
+  'NDVI June-July 2021',
+  false
+);
+
+Map.addLayer(
+  ndvi_image2,
+  ndviParams,
+  'NDVI June-July 2026',
+  false
+);
+
+// Display valid observation counts for inspection.
+
+Map.addLayer(count2021.clip(aoi),
+  {min: 0, max: 15},
+  'Valid Observations 2021', false);
+
+Map.addLayer(count2026.clip(aoi),
+  {min: 0, max: 15},
+  'Valid Observations 2026', false);
+// NDVI DIFFERENCE
+// ============================================================
+
+// Recent NDVI minus baseline NDVI.
+//
+// Negative = declining greenness
+// Positive = increasing greenness
+// Near zero = minimal change
+
+var difference = ndvi_image2
+  .subtract(ndvi_image1)
+  .rename('dNDVI');
+
+var visParams = {
+  min: -0.3,
+  max: 0.3,
+  palette: ['red', 'white', 'green']
+};
+
+Map.addLayer(
+  difference,
+  visParams,
+  'NDVI Difference 2021-2026'
+);
+// PRELIMINARY CHANGE CATEGORIES
+// ============================================================
+
+// Exploratory thresholds for selecting study areas.
+// These are NOT validated wildfire-risk thresholds.
+
+var threshold = 0.10;
+
+// Declining vegetation greenness
+
+var decline = difference.lt(-threshold)
+  .selfMask();
+
+// Minimal vegetation change
+
+var stable = difference.abs()
+  .lte(threshold)
+  .selfMask();
+
+// Increasing vegetation greenness
+
+var increase = difference.gt(threshold)
+  .selfMask();
+
+Map.addLayer(
+  decline,
+  {palette: ['red']},
+  'Vegetation Decline', false
+);
+
+Map.addLayer(
+  stable,
+  {palette: ['yellow']},
+  'Minimal Change', false
+);
+
+Map.addLayer(
+  increase,
+  {palette: ['green']},
+  'Vegetation Increase', false
+);
+// NDVI DIFFERENCE HISTOGRAM
+// ============================================================
+
+var hist = ui.Chart.image.histogram({
+  image: difference,
+  region: aoi,
+  scale: 10,
+  maxPixels: 1e8
+})
+
+.setOptions({
+  title: 'Black Forest NDVI Change 2021-2026',
+  hAxis: {
+    title: 'NDVI Difference'
+  },
+  vAxis: {
+    title: 'Pixel Count'
+  },
+  colors: ['1C4D52']
+});
+
+print(hist);
+// SUMMARY STATISTICS
+// ============================================================
+
+var statsReducer = ee.Reducer.mean()
+  .combine({
+    reducer2: ee.Reducer.stdDev(),
+    sharedInputs: true
+  })
+  .combine({
+    reducer2: ee.Reducer.minMax(),
+    sharedInputs: true
+  });
+
+var stats = ndvi_image1.rename('NDVI_2021')
+  .addBands(ndvi_image2.rename('NDVI_2026'))
+  .addBands(difference)
+  .reduceRegion({
+    reducer: statsReducer,
+    geometry: aoi,
+    scale: 10,
+    crs: 'EPSG:32613',
+    maxPixels: 1e8,
+    tileScale: 4
+  });
+
+print('Black Forest Summary Statistics', stats);
+// EXPORT NDVI DIFFERENCE MAP
+// ============================================================
+
+Export.image.toDrive({
+  image: difference,
+  description: 'Black_Forest_dNDVI_2021_2026',
+  folder: 'Black_Forest_Project',
+  region: aoi,
+  scale: 10,
+  crs: 'EPSG:32613',
+  maxPixels: 1e9,
+  fileFormat: 'GeoTIFF'
+});
+// 31. Calculate AOI land area
+
+var regionalArea = aoi.area(1);
+var localArea = local_aoi.area(1);
+
+// Regional Black Forest AOI
+print('Regional AOI - Square Kilometers',
+      regionalArea.divide(1e6));
+
+print('Regional AOI - Square Miles',
+      regionalArea.divide(2589988.11));
+
+print('Regional AOI - Acres',
+      regionalArea.divide(4046.8564224));
+
+// Local PlanetScope AOI
+print('Local AOI - Square Kilometers',
+      localArea.divide(1e6));
+
+print('Local AOI - Square Miles',
+      localArea.divide(2589988.11));
+
+print('Local AOI - Acres',
+      localArea.divide(4046.8564224));
+
+// Calculate overlapping area
+var overlapArea = aoi.intersection(local_aoi, 1).area(1);
+
+print('Overlapping Area - Square Miles',
+      overlapArea.divide(2589988.11));
+
+// Percentage of regional AOI covered by local AOI
+print('Regional AOI Covered by Local AOI (%)',
+      overlapArea.divide(regionalArea).multiply(100));
+// ============================================================
+// LOCAL SENTINEL-2 NDVI CHANGE STATISTICS
+// ============================================================
+
+// Extract regional NDVI change within the local study area.
+
+var localDifference = difference.clip(local_aoi);
+
+// Calculate local summary statistics using the same
+// statistical reducer as the regional analysis.
+
+var localStats = localDifference.reduceRegion({
+  reducer: statsReducer,
+  geometry: local_aoi,
+  crs: 'EPSG:32613',
+  scale: 10,
+  maxPixels: 1e9,
+  tileScale: 4
+});
+
+print('Local Sentinel-2 dNDVI Statistics', localStats);
+
+// 02 Local PlanetScope
+
+// ============================================================
+// PLANETSCOPE LOCAL ANALYSIS
+// ============================================================
+
+// Inspect imported PlanetScope imagery
+
+print('PlanetScope 2021', planet_2021);
+print('PlanetScope 2022', planet_2022);
+print('PlanetScope 2025', planet_2025);
+print('PlanetScope 2026', planet_2026);
+
+// Inspect spectral band names
+
+print('2021 Band Names', planet_2021.bandNames());
+print('2022 Band Names', planet_2022.bandNames());
+print('2025 Band Names', planet_2025.bandNames());
+print('2026 Band Names', planet_2026.bandNames());
+
+// Inspect UDM2 band names
+
+print('2021 UDM2 Band Names', udm_2021.bandNames());
+print('2022 UDM2 Band Names', udm_2022.bandNames());
+print('2025 UDM2 Band Names', udm_2025.bandNames());
+print('2026 UDM2 Band Names', udm_2026.bandNames());
+
+// Clip PlanetScope imagery to local study area
+
+var planetLocal2021 = planet_2021.clip(local_aoi);
+var planetLocal2022 = planet_2022.clip(local_aoi);
+var planetLocal2025 = planet_2025.clip(local_aoi);
+var planetLocal2026 = planet_2026.clip(local_aoi);
+
+// PlanetScope true color visualization
+
+var planetRGB = {
+  bands: ['b6', 'b4', 'b2'],
+  min: 0,
+  max: 3000
+};
+
+// Display original imagery
+
+Map.addLayer(planet_2021, planetRGB,
+  'PlanetScope 2021 - Full Extent', false);
+
+Map.addLayer(planet_2022, planetRGB,
+  'PlanetScope 2022 - Full Extent', false);
+
+Map.addLayer(planet_2025, planetRGB,
+  'PlanetScope 2025 - Full Extent', false);
+
+Map.addLayer(planet_2026, planetRGB,
+  'PlanetScope 2026 - Full Extent', false);
+
+// Display clipped imagery
+
+Map.addLayer(planetLocal2021, planetRGB,
+  'PlanetScope 2021 - Local', false);
+
+Map.addLayer(planetLocal2022, planetRGB,
+  'PlanetScope 2022 - Local', false);
+
+Map.addLayer(planetLocal2025, planetRGB,
+  'PlanetScope 2025 - Local', false);
+
+Map.addLayer(planetLocal2026, planetRGB,
+  'PlanetScope 2026 - Local', true);
+
+// Display local study area
+
+Map.addLayer(local_aoi, {color: 'cyan'},
+  'Local Study Area');
+
+// Center map on local study area
+
+Map.centerObject(local_aoi, 15);
+
+// ============================================================
+// PLANETSCOPE MASKING AND ANNUAL NDVI
+// ============================================================
+
+// Function to mask PlanetScope imagery and calculate NDVI
+
+function calculatePlanetNDVI(image, udm) {
+
+  // Retain clear pixels and exclude unusable pixels
+
+  var clearMask = udm.select('b1').eq(1)
+    .and(udm.select('b8').eq(0));
+
+  // Select spectral bands
+
+  var nir = image.select('b8');
+  var red = image.select('b6');
+
+  // Mask invalid reflectance values
+
+  var validMask = nir.gte(0)
+    .and(red.gte(0))
+    .and(nir.add(red).gt(0));
+
+  // Calculate NDVI
+
+  return image
+    .updateMask(clearMask)
+    .updateMask(validMask)
+    .normalizedDifference(['b8', 'b6'])
+    .rename('NDVI')
+    .clip(local_aoi);
+}
+
+// Calculate NDVI for each study year
+
+var planetNDVI2021 = calculatePlanetNDVI(
+  planet_2021, udm_2021);
+
+var planetNDVI2022 = calculatePlanetNDVI(
+  planet_2022, udm_2022);
+
+var planetNDVI2025 = calculatePlanetNDVI(
+  planet_2025, udm_2025);
+
+var planetNDVI2026 = calculatePlanetNDVI(
+  planet_2026, udm_2026);
+
+// Display annual NDVI layers
+
+Map.addLayer(planetNDVI2021, ndviParams,
+  'PlanetScope NDVI 2021', false);
+
+Map.addLayer(planetNDVI2022, ndviParams,
+  'PlanetScope NDVI 2022', false);
+
+Map.addLayer(planetNDVI2025, ndviParams,
+  'PlanetScope NDVI 2025', false);
+
+Map.addLayer(planetNDVI2026, ndviParams,
+  'PlanetScope NDVI 2026', true);
+  
+  
+// ============================================================
+// PLANETSCOPE COMMON VALID-PIXEL MASK
+// ============================================================
+
+// Identify pixels with valid NDVI across all four years
+
+var planetCommonMask = planetNDVI2021.mask()
+  .and(planetNDVI2022.mask())
+  .and(planetNDVI2025.mask())
+  .and(planetNDVI2026.mask());
+
+// Apply common mask to each annual NDVI image
+
+var planetValid2021 = planetNDVI2021
+  .updateMask(planetCommonMask);
+
+var planetValid2022 = planetNDVI2022
+  .updateMask(planetCommonMask);
+
+var planetValid2025 = planetNDVI2025
+  .updateMask(planetCommonMask);
+
+var planetValid2026 = planetNDVI2026
+  .updateMask(planetCommonMask);
+
+// Display common valid-pixel coverage
+
+Map.addLayer(planetCommonMask.selfMask(),
+  {palette: ['cyan']},
+  'PlanetScope Common Valid Pixels', false);
+  
+// ============================================================
+// PLANETSCOPE NDVI CHANGE DETECTION
+// ============================================================
+
+// Early-period NDVI change (2021-2022)
+
+var planetDiffEarly = planetValid2022
+  .subtract(planetValid2021)
+  .rename('dNDVI')
+  .clip(local_aoi);
+
+// Recent-period NDVI change (2025-2026)
+
+var planetDiffRecent = planetValid2026
+  .subtract(planetValid2025)
+  .rename('dNDVI')
+  .clip(local_aoi);
+
+// Display early-period NDVI change
+
+Map.addLayer(planetDiffEarly, visParams,
+  'PlanetScope NDVI Change 2021-2022', false);
+
+// Display recent-period NDVI change
+
+Map.addLayer(planetDiffRecent, visParams,
+  'PlanetScope NDVI Change 2025-2026', true);
+  
+// ============================================================
+// PLANETSCOPE NDVI CHANGE HISTOGRAMS
+// ============================================================
+
+// Early-period histogram (2021-2022)
+
+var planetHistEarly = ui.Chart.image.histogram({
+  image: planetDiffEarly.rename('NDVI Change'),
+  region: local_aoi,
+  scale: 3,
+  maxBuckets: 256,
+  minBucketWidth: 0.015625,
+  maxPixels: 1e9
+}).setOptions({
+  title: 'Local NDVI Change (2021-2022)',
+  titleTextStyle: {
+    fontSize: 18,
+    bold: true
+  },
+  hAxis: {
+    title: 'NDVI Change (2022 - 2021)',
+    titleTextStyle: {fontSize: 14, bold: true},
+    textStyle: {fontSize: 12},
+    viewWindow: {min: -0.8, max: 0.8},
+    baseline: 0,
+    baselineColor: 'black',
+    gridlines: {color: '#E0E0E0'}
+  },
+  vAxis: {
+    title: 'Pixel Count',
+    titleTextStyle: {fontSize: 14, bold: true},
+    textStyle: {fontSize: 12},
+    minValue: 0,
+    gridlines: {color: '#E0E0E0'}
+  },
+  colors: ['#1C4D52'],
+  legend: {
+    position: 'top',
+    textStyle: {fontSize: 12}
+  },
+  backgroundColor: '#FFFFFF'
+});
+
+print(planetHistEarly);
+
+// Recent-period histogram (2025-2026)
+
+var planetHistRecent = ui.Chart.image.histogram({
+  image: planetDiffRecent.rename('NDVI Change'),
+  region: local_aoi,
+  scale: 3,
+  maxBuckets: 256,
+  minBucketWidth: 0.015625,
+  maxPixels: 1e9
+}).setOptions({
+  title: 'Local NDVI Change (2025-2026)',
+  titleTextStyle: {
+    fontSize: 18,
+    bold: true
+  },
+  hAxis: {
+    title: 'NDVI Change (2026 - 2025)',
+    titleTextStyle: {fontSize: 14, bold: true},
+    textStyle: {fontSize: 12},
+    viewWindow: {min: -0.8, max: 0.8},
+    baseline: 0,
+    baselineColor: 'black',
+    gridlines: {color: '#E0E0E0'}
+  },
+  vAxis: {
+    title: 'Pixel Count',
+    titleTextStyle: {fontSize: 14, bold: true},
+    textStyle: {fontSize: 12},
+    minValue: 0,
+    gridlines: {color: '#E0E0E0'}
+  },
+  colors: ['#1C4D52'],
+  legend: {
+    position: 'top',
+    textStyle: {fontSize: 12}
+  },
+  backgroundColor: '#FFFFFF'
+});
+
+print(planetHistRecent);
+
+// ============================================================
+// PLANETSCOPE MEAN NDVI STATISTICS
+// ============================================================
+
+// Combine annual NDVI and NDVI difference images
+
+var planetStats = planetValid2021.rename('NDVI_2021')
+  .addBands(planetValid2022.rename('NDVI_2022'))
+  .addBands(planetValid2025.rename('NDVI_2025'))
+  .addBands(planetValid2026.rename('NDVI_2026'))
+  .addBands(planetDiffEarly.rename('dNDVI_2021_2022'))
+  .addBands(planetDiffRecent.rename('dNDVI_2025_2026'));
+
+// Calculate mean values within local AOI
+
+var planetMeans = planetStats.reduceRegion({
+  reducer: ee.Reducer.mean(),
+  geometry: local_aoi,
+  scale: 3,
+  crs: 'EPSG:32613',
+  maxPixels: 1e9,
+  tileScale: 4
+});
+
+// Print results
+
+print('PlanetScope Local Mean NDVI Statistics', planetMeans);
+
+// 03 Environmental Context
+
+// 29. Import and inspect precipitation data
+
+print('Study Year Precipitation', precip_years);
+print('2026 Seasonal Precipitation', precip_seasons);
+
+// 30. Observed vs. Normal Precipitation
+
+var precipChart = ui.Chart.feature.byFeature({
+  features: precip_years.sort('year'),
+  xProperty: 'period_label',
+  yProperties: ['precip_in', 'normal_in']
+})
+.setChartType('ColumnChart')
+.setSeriesNames(['Observed', 'Climate Normal'])
+.setOptions({
+  title: 'Colorado Springs Precipitation by Study Year',
+
+  titleTextStyle: {
+    fontSize: 18,
+    bold: true
+  },
+
+  hAxis: {
+    title: 'Observation Year',
+    titleTextStyle: {
+      fontSize: 14,
+      bold: true
+    }
+  },
+
+  vAxis: {
+    title: 'Precipitation (inches)',
+    minValue: 0,
+    titleTextStyle: {
+      fontSize: 14,
+      bold: true
+    }
+  },
+
+  colors: ['#1C4D52', '#BDBDBD'],
+  legend: {position: 'top'},
+  backgroundColor: '#FFFFFF'
+});
+
+print(precipChart);
+// ==================================================
+// BRANCH B - ENVIRONMENTAL CONSIDERATIONS
+// LOCAL NDVI TEMPORAL COMPARISON
+// ==================================================
+
+// Recorded PlanetScope means from the original analysis (fixed chart values).
+var localNDVITable = ee.FeatureCollection([
+  ee.Feature(null, {year: '2021', NDVI: 0.4535723221}),
+  ee.Feature(null, {year: '2022', NDVI: 0.4179451146}),
+  ee.Feature(null, {year: '2025', NDVI: 0.4450454811}),
+  ee.Feature(null, {year: '2026', NDVI: 0.3666681560})
+]);
+
+// Generate chart
+var localNDVIChart = ui.Chart.feature.byFeature(
+  localNDVITable,
+  'year',
+  ['NDVI']
+)
+.setChartType('ColumnChart')
+.setOptions({
+  title: 'Local Mean NDVI by Observation Year',
+  hAxis: {
+    title: 'Observation Year'
+  },
+  vAxis: {
+    title: 'Mean NDVI',
+    viewWindow: {min: 0, max: 0.5}
+  },
+  colors: ['#19494C'],
+  legend: {position: 'none'},
+  backgroundColor: '#FFFFFF',
+  fontSize: 12,
+  bar: {groupWidth: '60%'}
+});
+
+print(localNDVIChart);
+
+// 04 Vegetation and Fuels
+
+// Prepare LANDFIRE reference layers (not a supervised classification).
+var evt = bf_veg_type.clip(aoi).rename('EVT');
+var fuel = bf_fuel.clip(aoi).rename('Fuel');
+// ============================================================
+// RECLASSIFY LANDFIRE VEGETATION TYPES
+// ============================================================
+
+// Original LANDFIRE EVT codes grouped by vegetation type
+
+var originalClasses = [
+
+  // 1 - Conifer forest and woodland
+  7049, 7054, 7059, 7117, 7901, 7921,
+
+  // 2 - Deciduous and riparian woodland
+  7900, 7920, 9028,
+
+  // 3 - Shrubland
+  7081, 7086, 7107, 7207, 7904, 7923, 9528,
+
+  // 4 - Grassland and herbaceous
+  7147, 7148, 7149, 7903, 7924, 9529, 9816,
+
+  // 5 - Developed
+  7296, 7297, 7298, 7299,
+
+  // 6 - Agriculture
+  7963, 7964, 7965, 7966, 7967, 7968,
+
+  // 7 - Sparse vegetation
+  9024,
+
+  // 8 - Water and wetlands
+  7292, 9011, 9025, 9029
+];
+
+var newClasses = [
+  1, 1, 1, 1, 1, 1,
+  2, 2, 2,
+  3, 3, 3, 3, 3, 3, 3,
+  4, 4, 4, 4, 4, 4, 4,
+  5, 5, 5, 5,
+  6, 6, 6, 6, 6, 6,
+  7,
+  8, 8, 8, 8
+];
+
+// Reclassify vegetation
+
+var evtReclassified = evt
+  .remap(originalClasses, newClasses)
+  .rename('landcover')
+  .toByte();
+
+// Classification color palette
+
+var classPalette = [
+  '24532D', // Conifer forest
+  '80AD56', // Deciduous woodland
+  'B28B48', // Shrubland
+  'E5D47C', // Grassland
+  '888888', // Developed
+  'D99CBA', // Agriculture
+  'C9B8A0', // Sparse vegetation
+  '468CC4'  // Water and wetlands
+];
+
+// Display reclassified vegetation
+
+Map.addLayer(evtReclassified, {
+  min: 1,
+  max: 8,
+  palette: classPalette
+}, 'Reclassified Vegetation 2025');
+// Consolidate original classes into five broader categories
+
+var oldClassValues = ee.List.sequence(1, 8);
+
+var simplifiedValues = ee.List([
+  1, // Conifer forest
+  1, // Deciduous woodland
+  2, // Shrubland
+  2, // Grassland
+  3, // Developed
+  4, // Agriculture
+  3, // Sparse vegetation
+  5  // Water and wetlands
+]);
+
+// Reclassify LANDFIRE reference image
+
+var evtSimplified = evtReclassified
+  .remap(oldClassValues, simplifiedValues)
+  .rename('landcover5')
+  .toByte();
+// Simplified classification palette
+
+var simplifiedPalette = [
+  '24532D',
+  'D6C477',
+  '888888',
+  'D99CBA',
+  '468CC4'
+];
+
+// Display simplified reference vegetation
+
+Map.addLayer(evtSimplified, {
+  min: 1,
+  max: 5,
+  palette: simplifiedPalette
+}, 'Simplified LANDFIRE 2025', false);
+var zonalReducer = ee.Reducer.mean()
+  .combine({
+    reducer2: ee.Reducer.stdDev(),
+    sharedInputs: true
+  })
+  .combine({
+    reducer2: ee.Reducer.minMax(),
+    sharedInputs: true
+  })
+  .combine({
+    reducer2: ee.Reducer.count(),
+    sharedInputs: true
+  });
+var vegetationNames = ee.Dictionary({
+  '1': 'Forest and Woodland',
+  '2': 'Shrub and Herbaceous',
+  '3': 'Developed and Sparse',
+  '4': 'Agriculture',
+  '5': 'Water and Wetlands'
+
+});
+function exportStatistics(table, name) {
+
+  Export.table.toDrive({
+    collection: table,
+    description: name,
+    folder: 'Black_Forest_Project',
+    fileFormat: 'CSV'
+  });
+}
+// ============================================================
+// LOCAL PLANETSCOPE VEGETATION CHANGE
+// BRANCH C - LANDSCAPE AND WILDFIRE EXPOSURE
+// ============================================================
+
+// Reuse simplified LANDFIRE vegetation reference
+
+var planetVegetation = evtSimplified.clip(local_aoi);
+
+// Reusable vegetation change analysis function
+
+function planetVegetationChange(changeImage, period) {
+
+  // Classify NDVI change magnitude
+
+  var magnitude = changeImage.multiply(0)
+    .where(changeImage.lte(-0.20), 1)
+    .where(changeImage.gt(-0.20)
+      .and(changeImage.lt(-0.05)), 2)
+    .where(changeImage.abs().lte(0.05), 3)
+    .where(changeImage.gt(0.05), 4)
+    .rename('change')
+    .toByte();
+
+  // Calculate area by vegetation and change category
+
+  var table = ee.FeatureCollection(
+    ee.List.sequence(1, 5).map(function(code) {
+
+      code = ee.Number(code);
+
+      var classMask = planetVegetation.eq(code);
+
+      var area = ee.Image.pixelArea()
+        .divide(1e6)
+        .updateMask(classMask)
+        .updateMask(changeImage.mask());
+
+      var areaBands = area.rename('total_km2')
+
+        .addBands(area.multiply(magnitude.eq(1))
+          .rename('substantial_km2'))
+
+        .addBands(area.multiply(magnitude.eq(2))
+          .rename('moderate_km2'))
+
+        .addBands(area.multiply(magnitude.eq(3))
+          .rename('stable_km2'))
+
+        .addBands(area.multiply(magnitude.eq(4))
+          .rename('increase_km2'));
+
+      var results = areaBands.reduceRegion({
+        reducer: ee.Reducer.sum(),
+        geometry: local_aoi,
+        scale: 3,
+        crs: 'EPSG:32613',
+        maxPixels: 1e9,
+        tileScale: 4
+      });
+
+      return ee.Feature(null, results).set({
+        Vegetation: vegetationNames.get(
+          code.format('%d')),
+        Period: period
+      });
+
+    })
+  );
+
+  // Exclude classes without valid observations
+
+  table = table
+    .filter(ee.Filter.notNull(['total_km2']))
+    .filter(ee.Filter.gt('total_km2', 0));
+
+  // Calculate percentages
+
+  table = table.map(function(feature) {
+
+    var total = ee.Number(feature.get('total_km2'));
+
+    return feature.set({
+
+      substantial_pct: ee.Number(
+        feature.get('substantial_km2'))
+        .divide(total).multiply(100),
+
+      moderate_pct: ee.Number(
+        feature.get('moderate_km2'))
+        .divide(total).multiply(100),
+
+      stable_pct: ee.Number(
+        feature.get('stable_km2'))
+        .divide(total).multiply(100),
+
+      increase_pct: ee.Number(
+        feature.get('increase_km2'))
+        .divide(total).multiply(100)
+
+    });
+  });
+
+  print('PlanetScope Vegetation Statistics ' + period,
+    table);
+
+  // Generate stacked percentage chart
+
+  var chart = ui.Chart.feature.byFeature({
+    features: table,
+    xProperty: 'Vegetation',
+    yProperties: [
+      'substantial_pct',
+      'moderate_pct',
+      'stable_pct',
+      'increase_pct'
+    ]
+  })
+
+  .setChartType('BarChart')
+
+  .setOptions({
+
+    title: 'Distribution of NDVI Change by Vegetation Type (' 
+      + period + ')',
+
+    isStacked: true,
+
+    hAxis: {
+      title: 'Percentage of Vegetation Class (%)',
+      viewWindow: {min: 0, max: 100}
+    },
+
+    vAxis: {
+      title: 'Vegetation Type'
+    },
+
+    series: {
+      0: {
+        color: '#B41212',
+        labelInLegend: 'Substantial Decline'
+      },
+      1: {
+        color: '#E8A28C',
+        labelInLegend: 'Moderate Decline'
+      },
+      2: {
+        color: '#D1D5DB',
+        labelInLegend: 'Minimal Change'
+      },
+      3: {
+        color: '#397B42',
+        labelInLegend: 'Increased Greenness'
+      }
+    },
+
+    legend: {position: 'bottom'},
+    backgroundColor: '#FFFFFF',
+    fontSize: 12,
+    height: 400
+
+  });
+
+  print(chart);
+
+  return table;
+}
+
+// ============================================================
+// RUN EARLY AND RECENT PLANETSCOPE COMPARISONS
+// ============================================================
+
+var planetVegEarly = planetVegetationChange(
+  planetDiffEarly,
+  '2021-2022'
+);
+
+var planetVegRecent = planetVegetationChange(
+  planetDiffRecent,
+  '2025-2026'
+);
+
+// Export supporting statistics
+
+exportStatistics(
+  planetVegEarly,
+  'PlanetScope_Vegetation_Change_2021_2022'
+);
+
+exportStatistics(
+  planetVegRecent,
+  'PlanetScope_Vegetation_Change_2025_2026'
+);
+
+// ============================================================
+// BRANCH C: LOCAL PLANETSCOPE FUEL ZONAL STATISTICS
+// ============================================================
+
+var planetFuel = fuel.clip(local_aoi);
+
+// Reusable fuel statistics function
+
+function planetFuelStatistics(changeImage, period) {
+
+  var analysisImage = changeImage
+    .rename('dNDVI')
+    .addBands(planetFuel.rename('zone').toInt());
+
+  var results = analysisImage.reduceRegion({
+    reducer: zonalReducer.group({
+      groupField: 1,
+      groupName: 'zone'
+    }),
+    geometry: local_aoi,
+    scale: 3,
+    crs: 'EPSG:32613',
+    maxPixels: 1e9,
+    tileScale: 4
+  });
+
+  var table = ee.FeatureCollection(
+    ee.List(results.get('groups')).map(function(item) {
+      return ee.Feature(null, ee.Dictionary(item))
+        .set('Period', period);
+    })
+  );
+
+  print('PlanetScope Fuel Statistics ' + period,
+    table.sort('count', false));
+
+  return table;
+}
+
+// Early observation period
+
+var planetFuelEarly = planetFuelStatistics(
+  planetDiffEarly,
+  '2021-2022'
+);
+
+// Recent observation period
+
+var planetFuelRecent = planetFuelStatistics(
+  planetDiffRecent,
+  '2025-2026'
+);
+
+// Print dominant local fuel models
+
+print('Local Fuel Model Codes',
+  planetFuelRecent.sort('count', false)
+    .aggregate_array('zone'));
+
+print('Early Mean NDVI Change',
+  planetFuelEarly.sort('count', false)
+    .aggregate_array('mean'));
+
+print('Recent Mean NDVI Change',
+  planetFuelRecent.sort('count', false)
+    .aggregate_array('mean'));
+
+print('Local Fuel Pixel Counts',
+  planetFuelRecent.sort('count', false)
+    .aggregate_array('count'));
+
+// 05 Wildfire Exposure
+
+// 32. COWRA 2022 Burn Probability
+///
+
+// Mask invalid raster values
+var burnProbability = burn_probability
+  .updateMask(
+    burn_probability.gte(1)
+      .and(burn_probability.lte(9))
+  )
+  .rename('Burn_Probability');
+
+// Clip to regional and local AOIs
+var burnRegional = burnProbability.clip(aoi);
+var burnLocal = burnProbability.clip(local_aoi);
+
+// Original COWRA visualization parameters
+var burnVisOriginal = {
+  min: 1,
+  max: 9,
+  palette: [
+    '#FFF7EC',
+    '#FEE8C8',
+    '#FDD49E',
+    '#FDBB84',
+    '#FC8D59',
+    '#EF6548',
+    '#D7301F',
+    '#B30000',
+    '#7F0000'
+  ]
+};
+
+// Display both AOIs
+Map.addLayer(
+  burnRegional,
+  burnVisOriginal,
+  'Regional Burn Probability',
+  false
+);
+
+Map.addLayer(
+  burnLocal,
+  burnVisOriginal,
+  'Local Burn Probability',
+  false
+);
+// Common analysis settings
+var analysisCRS = 'EPSG:32613';
+var analysisScale = 20;
+
+// Exploratory screening thresholds
+var declineThreshold = -0.20;
+var burnThreshold = 6;
+var wuiThreshold = 4;
+
+// Prepare WUI
+var wuiRegional = wui.select('b1')
+  .clip(aoi);
+
+wuiRegional = wuiRegional.updateMask(
+  wuiRegional.gte(1)
+    .and(wuiRegional.lte(7))
+);
+
+// Prepare burn probability
+var burnData = burnRegional
+  .select('Burn_Probability')
+  .clip(aoi);
+
+burnData = burnData.updateMask(
+  burnData.gte(1)
+    .and(burnData.lte(7))
+);
+// Visualization parameters
+var wuiVis = {
+  min: 1,
+  max: 7,
+  palette: [
+    'F5F5DC',
+    'FEE8B0',
+    'FED18A',
+    'FDA65D',
+    'F47740',
+    'D63C29',
+    '99000D'
+  ]
+};
+
+var burnVis = {
+  min: 1,
+  max: 7,
+  palette: [
+    'F5F5DC',
+    'FEE8B0',
+    'FED18A',
+    'FDA65D',
+    'F47740',
+    'D63C29',
+    '99000D'
+  ]
+};
+
+Map.addLayer(wuiRegional.clip(local_aoi), wuiVis, 'Local WUI', false);
+Map.addLayer(burnData.clip(local_aoi), burnVis, 'Local Burn Probability (screening classes)', false);
+// ============================================================
+// BRANCH C: WUI AND BURN PROBABILITY MAP LEGENDS
+// ============================================================
+
+// Shared color palette (matches existing map layers)
+
+var exposurePalette = [
+  'F5F5DC',
+  'FEE8B0',
+  'FED18A',
+  'FDA65D',
+  'F47740',
+  'D63C29',
+  '99000D'
+];
+
+// WUI housing density labels
+
+var wuiLabels = [
+  '1: Less than 1 house per 40 acres',
+  '2: 1 house per 20–40 acres',
+  '3: 1 house per 10–20 acres',
+  '4: 1 house per 5–10 acres',
+  '5: 1 house per 2–5 acres',
+  '6: 0.5–3 houses per acre',
+  '7: More than 3 houses per acre'
+];
+
+// Burn probability labels
+
+var burnLabels = [
+  'Class 1 — Lower',
+  'Class 2',
+  'Class 3',
+  'Class 4',
+  'Class 5',
+  'Class 6',
+  'Class 7 — Higher'
+];
+
+// ============================================================
+// REUSABLE LEGEND FUNCTION
+// ============================================================
+
+function createExposureLegend(title, subtitle, labels, position) {
+
+  var panel = ui.Panel({
+    style: {
+      position: position,
+      padding: '10px 14px',
+      backgroundColor: '#FFFFFF'
+    }
+  });
+
+  panel.add(ui.Label({
+    value: title,
+    style: {
+      fontWeight: 'bold',
+      fontSize: '16px',
+      color: '#19494C',
+      margin: '0 0 5px 0'
+    }
+  }));
+
+  panel.add(ui.Label({
+    value: subtitle,
+    style: {
+      fontSize: '12px',
+      color: '#666666',
+      margin: '0 0 10px 0'
+    }
+  }));
+
+  for (var i = 0; i < exposurePalette.length; i++) {
+
+    var colorBox = ui.Label({
+      style: {
+        backgroundColor: '#' + exposurePalette[i],
+        padding: '9px',
+        margin: '0 8px 4px 0',
+        border: '1px solid #AAAAAA'
+      }
+    });
+
+    var description = ui.Label({
+      value: labels[i],
+      style: {
+        fontSize: '12px',
+        margin: '2px 0 4px 0'
+      }
+    });
+
+    panel.add(ui.Panel({
+      widgets: [colorBox, description],
+      layout: ui.Panel.Layout.Flow('horizontal')
+    }));
+  }
+
+  panel.add(ui.Label({
+    value: 'Source: CO-WRA (2022)',
+    style: {
+      fontSize: '10px',
+      color: '#666666',
+      margin: '8px 0 0 0'
+    }
+  }));
+
+  return panel;
+}
+
+// ============================================================
+// CREATE INDIVIDUAL LEGENDS
+// ============================================================
+
+var wuiLegend = createExposureLegend(
+  'Wildland–Urban Interface',
+  'Housing density',
+  wuiLabels,
+  'bottom-left'
+);
+
+var burnLegend = createExposureLegend(
+  'Modeled Burn Probability',
+  'Relative probability classes',
+  burnLabels,
+  'bottom-left'
+);
+
+Map.add(wuiLegend);
+Map.add(burnLegend);
+
+// ============================================================
+// LEGEND VISIBILITY CONTROLS
+// ============================================================
+
+// Change true/false depending on the map being captured.
+
+wuiLegend.style().set('shown', false);
+burnLegend.style().set('shown', true);
+
+// ============================================================
+// BRANCH C: BIVARIATE WILDFIRE EXPOSURE MAP
+// WUI + MODELED BURN PROBABILITY
+// ============================================================
+
+// Reuse existing screening thresholds
+// WUI >= 4
+// Burn probability >= 6
+
+var exposureWUI = wuiRegional
+  .gte(wuiThreshold)
+  .clip(local_aoi)
+  .reproject({
+    crs: analysisCRS,
+    scale: analysisScale
+  });
+
+var exposureBurn = burnData
+  .gte(burnThreshold)
+  .clip(local_aoi)
+  .reproject({
+    crs: analysisCRS,
+    scale: analysisScale
+  });
+
+// Combine both criteria
+// 0 = Neither criterion met
+// 1 = Higher housing density only
+// 2 = Elevated burn probability only
+// 3 = Both criteria met
+
+var combinedExposure = exposureWUI
+  .add(exposureBurn.multiply(2))
+  .rename('Wildfire_Exposure')
+  .clip(local_aoi)
+  .toByte();
+
+// Visualization palette
+
+var combinedExposurePalette = [
+  'EAE5DA', // Neither criterion
+  '5D8588', // Higher housing density
+  'E8C98B', // Elevated burn probability
+  'B41212'  // Both criteria
+];
+
+// Display combined map
+
+Map.centerObject(local_aoi, 12);
+
+Map.addLayer(combinedExposure, {
+  min: 0,
+  max: 3,
+  palette: combinedExposurePalette
+}, 'Local AOI - Combined Wildfire Exposure', true);
+
+// Identify areas without valid coverage
+
+var exposureUnassessed = combinedExposure.mask()
+  .unmask(0, false)
+  .eq(0)
+  .clip(local_aoi)
+  .selfMask();
+
+Map.addLayer(exposureUnassessed, {
+  palette: ['A6A6A6']
+}, 'Local AOI - Unassessed Exposure', false);
+// ============================================================
+// COMBINED WILDFIRE EXPOSURE LEGEND
+// ============================================================
+
+var combinedExposureLegend = ui.Panel({
+  style: {
+    position: 'bottom-left',
+    padding: '12px',
+    backgroundColor: '#FFFFFF'
+  }
+});
+
+combinedExposureLegend.add(ui.Label({
+  value: 'Wildfire Exposure',
+  style: {
+    fontWeight: 'bold',
+    fontSize: '16px',
+    color: '#19494C'
+  }
+}));
+
+combinedExposureLegend.add(ui.Label({
+  value: 'WUI and Modeled Burn Probability',
+  style: {
+    fontSize: '12px',
+    color: '#666666'
+  }
+}));
+
+var exposureLegendLabels = [
+  'Neither criterion met',
+  'Higher housing density only',
+  'Elevated burn probability only',
+  'Both criteria met',
+  'Unassessed'
+];
+
+var exposureLegendColors = [
+  'EAE5DA',
+  '5D8588',
+  'E8C98B',
+  'B41212',
+  'A6A6A6'
+];
+
+for (var i = 0; i < exposureLegendLabels.length; i++) {
+
+  var exposureColorBox = ui.Label({
+    style: {
+      backgroundColor: '#' + exposureLegendColors[i],
+      padding: '9px',
+      margin: '0 8px 4px 0',
+      border: '1px solid #AAAAAA'
+    }
+  });
+
+  var exposureDescription = ui.Label({
+    value: exposureLegendLabels[i],
+    style: {
+      fontSize: '12px',
+      margin: '2px 0 4px 0'
+    }
+  });
+
+  combinedExposureLegend.add(ui.Panel({
+    widgets: [
+      exposureColorBox,
+      exposureDescription
+    ],
+    layout: ui.Panel.Layout.Flow('horizontal')
+  }));
+}
+
+combinedExposureLegend.add(ui.Label({
+  value: 'WUI threshold: Classes 4–7',
+  style: {fontSize: '11px'}
+}));
+
+combinedExposureLegend.add(ui.Label({
+  value: 'Burn probability threshold: Classes 6–7',
+  style: {fontSize: '11px'}
+}));
+
+combinedExposureLegend.add(ui.Label({
+  value: 'Source: CO-WRA (2022)',
+  style: {
+    fontSize: '10px',
+    color: '#666666'
+  }
+}));
+
+Map.add(combinedExposureLegend);
+// ============================================================
+// QUANTIFY COMBINED WILDFIRE EXPOSURE
+// ============================================================
+
+var exposureAreaStats = ee.Image.pixelArea()
+  .divide(10000)
+  .rename('Area_ha')
+  .addBands(combinedExposure)
+  .reduceRegion({
+    reducer: ee.Reducer.sum().group({
+      groupField: 1,
+      groupName: 'Exposure_Class'
+    }),
+    geometry: local_aoi,
+    crs: analysisCRS,
+    scale: analysisScale,
+    maxPixels: 1e9,
+    tileScale: 4
+  });
+
+print('Combined Wildfire Exposure - Area (ha)',
+  exposureAreaStats);
+
+// Total assessed area
+
+var exposureAssessedArea = ee.Image.pixelArea()
+  .divide(10000)
+  .updateMask(combinedExposure.mask())
+  .reduceRegion({
+    reducer: ee.Reducer.sum(),
+    geometry: local_aoi,
+    crs: analysisCRS,
+    scale: analysisScale,
+    maxPixels: 1e9,
+    tileScale: 4
+  }).get('area');
+
+// Area meeting both criteria
+
+var exposureOverlapArea = ee.Image.pixelArea()
+  .divide(10000)
+  .updateMask(combinedExposure.eq(3))
+  .reduceRegion({
+    reducer: ee.Reducer.sum(),
+    geometry: local_aoi,
+    crs: analysisCRS,
+    scale: analysisScale,
+    maxPixels: 1e9,
+    tileScale: 4
+  }).get('area');
+
+print('Total Exposure Assessed Area (ha)',
+  exposureAssessedArea);
+
+print('Area Meeting Both Criteria (ha)',
+  exposureOverlapArea);
+
+print('Percentage Meeting Both Criteria',
+  ee.Number(exposureOverlapArea)
+    .divide(ee.Number(exposureAssessedArea))
+    .multiply(100));
+
+// 06 Final Mitigation Screening
+
+// ============================================================
+// INTERPRET: PLANETSCOPE INTEGRATED MITIGATION SCREENING
+// ============================================================
+
+// 1. SCREENING CRITERIA
+// ------------------------------------------------------------
+
+// PlanetScope substantial greenness decline (2025-2026)
+
+var finalDecline = planetDiffRecent
+  .lte(declineThreshold)
+  .clip(local_aoi)
+  .reproject({
+    crs: analysisCRS,
+    scale: analysisScale
+  });
+
+// Residential exposure: WUI classes 4-7
+
+var finalWUI = exposureWUI;
+
+// Elevated burn probability: Classes 6-7
+
+var finalBurn = exposureBurn;
+
+// 2. INTEGRATE SCREENING CRITERIA
+// ------------------------------------------------------------
+
+// 0 = No criteria met
+// 1 = One criterion met
+// 2 = Two criteria met
+// 3 = All three criteria met
+
+var finalScreening = finalDecline
+  .add(finalWUI)
+  .add(finalBurn)
+  .rename('Mitigation_Score')
+  .clip(local_aoi)
+  .toByte();
+
+// Priority assessment locations
+
+var finalPriority = finalScreening
+  .eq(3)
+  .selfMask();
+
+// Unassessed locations
+
+var finalUnassessed = finalScreening.mask()
+  .unmask(0, false)
+  .eq(0)
+  .clip(local_aoi)
+  .selfMask();
+
+// 3. FINAL MAP VISUALIZATION
+// ------------------------------------------------------------
+
+var finalPalette = [
+  'EAE5DA', // No criteria met
+  'E8C98B', // One criterion met
+  'E8A28C', // Two criteria met
+  'B41212'  // All three criteria met
+];
+
+// Hide previous map layers
+
+Map.layers().forEach(function(layer) {
+  layer.setShown(false);
+});
+
+Map.centerObject(local_aoi, 12);
+Map.setOptions('SATELLITE');
+
+// Integrated screening map
+
+Map.addLayer(finalScreening, {
+  min: 0,
+  max: 3,
+  palette: finalPalette
+}, 'FINAL | Integrated Mitigation Screening', true);
+
+// Unassessed areas
+
+Map.addLayer(finalUnassessed, {
+  palette: ['A6A6A6']
+}, 'FINAL | Unassessed Areas', true);
+
+// Priority locations only
+
+Map.addLayer(finalPriority, {
+  palette: ['B41212']
+}, 'FINAL | Priority Assessment Locations', false);
+
+// Study area boundary
+
+Map.addLayer(
+  ee.Image().byte().paint(local_aoi, 1, 2),
+  {palette: ['19494C']},
+  'FINAL | Study Area Boundary',
+  true
+);
+
+// 4. FINAL MAP LEGEND
+// ------------------------------------------------------------
+
+// Hide previous legends
+
+if (typeof combinedExposureLegend !== 'undefined') {
+  combinedExposureLegend.style().set('shown', false);
+}
+
+if (typeof wuiLegend !== 'undefined') {
+  wuiLegend.style().set('shown', false);
+}
+
+if (typeof burnLegend !== 'undefined') {
+  burnLegend.style().set('shown', false);
+}
+
+// Create final legend
+
+var finalLegend = ui.Panel({
+  style: {
+    position: 'bottom-left',
+    padding: '12px',
+    backgroundColor: '#FFFFFF'
+  }
+});
+
+finalLegend.add(ui.Label(
+  'Integrated Mitigation Screening', {
+    fontWeight: 'bold',
+    fontSize: '16px',
+    color: '#19494C'
+  }
+));
+
+var finalLegendLabels = [
+  '0 - No criteria met',
+  '1 - One criterion met',
+  '2 - Two criteria met',
+  '3 - Priority assessment location',
+  'Unassessed'
+];
+
+var finalLegendColors = finalPalette.concat(['A6A6A6']);
+
+finalLegendLabels.forEach(function(label, i) {
+
+  var colorBox = ui.Label('', {
+    backgroundColor: '#' + finalLegendColors[i],
+    padding: '9px',
+    margin: '0 8px 4px 0'
+  });
+
+  var description = ui.Label(label, {
+    fontSize: '12px'
+  });
+
+  finalLegend.add(ui.Panel(
+    [colorBox, description],
+    ui.Panel.Layout.Flow('horizontal')
+  ));
+});
+
+finalLegend.add(ui.Label(
+  'PlanetScope dNDVI (2025-2026): <= -0.20'
+));
+
+finalLegend.add(ui.Label(
+  'WUI: Classes 4-7'
+));
+
+finalLegend.add(ui.Label(
+  'Burn probability: Classes 6-7'
+));
+
+finalLegend.add(ui.Label(
+  'Sources: PlanetScope; CO-WRA (2022)', {
+    fontSize: '10px',
+    color: '#666666'
+  }
+));
+
+Map.add(finalLegend);
+
+// 5. QUANTIFY SCREENING RESULTS
+// ------------------------------------------------------------
+
+// Convert pixel area to hectares
+
+var finalAreaImage = ee.Image.pixelArea()
+  .divide(10000)
+  .rename('Area_ha');
+
+// Reusable area calculation function
+
+function finalAreaHa(mask) {
+
+  var result = finalAreaImage
+    .updateMask(mask)
+    .reduceRegion({
+      reducer: ee.Reducer.sum(),
+      geometry: local_aoi,
+      crs: analysisCRS,
+      scale: analysisScale,
+      maxPixels: 1e9,
+      tileScale: 4
+    });
+
+  return ee.Number(
+    ee.Algorithms.If(
+      result.get('Area_ha'),
+      result.get('Area_ha'),
+      0
+    )
+  );
+}
+
+// Calculate area by screening score
+
+var finalAreaStats = finalAreaImage
+  .addBands(finalScreening)
+  .reduceRegion({
+    reducer: ee.Reducer.sum().group({
+      groupField: 1,
+      groupName: 'Screening_Score'
+    }),
+    geometry: local_aoi,
+    crs: analysisCRS,
+    scale: analysisScale,
+    maxPixels: 1e9,
+    tileScale: 4
+  });
+
+// Calculate total, assessed and priority areas
+
+var finalAssessedHa = finalAreaHa(
+  finalScreening.mask()
+);
+
+var finalPriorityHa = finalAreaHa(
+  finalPriority
+);
+
+var finalTotalHa = finalAreaHa(
+  ee.Image.constant(1).clip(local_aoi)
+);
+
+// Print screening results
+
+print('FINAL - Area by score (ha)',
+  finalAreaStats);
+
+print('FINAL - Total local AOI (ha)',
+  finalTotalHa);
+
+print('FINAL - Assessed area (ha)',
+  finalAssessedHa);
+
+print('FINAL - Unassessed area (ha)',
+  finalTotalHa.subtract(finalAssessedHa));
+
+print('FINAL - Priority area (ha)',
+  finalPriorityHa);
+
+print('FINAL - Priority percentage of assessed area',
+  ee.Algorithms.If(
+    finalAssessedHa.gt(0),
+    finalPriorityHa
+      .divide(finalAssessedHa.max(1e-12))
+      .multiply(100),
+    null
+  )
+);
+
+print('FINAL - Assessed coverage (%)',
+  finalAssessedHa
+    .divide(finalTotalHa)
+    .multiply(100)
+);
+
+// 6. CHARACTERIZE PRIORITY FUEL ENVIRONMENTS
+// ------------------------------------------------------------
+
+// Extract LANDFIRE fuel models within priority areas
+
+var finalFuels = bf_fuel
+  .select(0)
+  .rename('Fuel_Model')
+  .clip(local_aoi)
+  .reproject({
+    crs: analysisCRS,
+    scale: analysisScale
+  })
+  .updateMask(finalPriority);
+
+// Calculate valid fuel coverage
+
+var finalFuelCoverageHa = finalAreaHa(
+  finalFuels.mask()
+);
+
+// Calculate area by fuel model
+
+var finalFuelStats = finalAreaImage
+  .addBands(finalFuels)
+  .reduceRegion({
+    reducer: ee.Reducer.sum().group({
+      groupField: 1,
+      groupName: 'Fuel_Model'
+    }),
+    geometry: local_aoi,
+    crs: analysisCRS,
+    scale: analysisScale,
+    maxPixels: 1e9,
+    tileScale: 4
+  });
+
+print('FINAL - Priority fuel areas by code (ha)',
+  finalFuelStats);
+
+print('FINAL - Priority area with fuel coverage (ha)',
+  finalFuelCoverageHa);
+
+print('FINAL - Priority area missing fuel coverage (ha)',
+  finalPriorityHa.subtract(finalFuelCoverageHa));
+
+// Calculate combined GR3 and GS2 fuel area
+
+var finalGrassHa = finalAreaHa(
+  finalFuels.eq(103)
+    .or(finalFuels.eq(122))
+);
+
+print('FINAL - GR3 and GS2 area (ha)',
+  finalGrassHa);
+
+print('FINAL - GR3 and GS2 percentage of mapped priority fuels',
+  ee.Algorithms.If(
+    finalFuelCoverageHa.gt(0),
+    finalGrassHa
+      .divide(finalFuelCoverageHa.max(1e-12))
+      .multiply(100),
+    null
+  )
+);
+
+// ============================================================
+// END OF INTERPRET SECTION
+// ============================================================
